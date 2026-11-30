@@ -37,6 +37,7 @@ import {
   parseOptionLines,
 } from "@/lib/field-choices";
 import { getInitials } from "@/lib/initials";
+import { planInitialsOnEveryPage } from "@/lib/initials-every-page";
 import {
   releaseStaleFocusForCanvas,
   shouldDeleteSelectedFieldOnKeydown,
@@ -568,6 +569,39 @@ function PrepareLiveShellContent({
         },
       }
     : null;
+  const initialsFieldCount = fields.filter(
+    (field) => field.type === "initials",
+  ).length;
+  const missingInitialsCount = planInitialsOnEveryPage({
+    existingFields: fields,
+    pages: record.pages,
+    signerIds: signers.map((signer) => signer.id),
+  }).length;
+  const pageInitialsActions = {
+    initialsFieldCount,
+    missingInitialsCount,
+    onAddToEveryPage: () => {
+      releaseStaleFocusForCanvas(document.activeElement);
+      setFields((currentFields) =>
+        addInitialsToEveryPage(
+          currentFields,
+          record.pages,
+          signers.map((signer) => signer.id),
+          fieldCounterRef,
+        ),
+      );
+      setSelectedFieldId(null);
+      setArmedTool(null);
+    },
+    onRemoveAll: () => {
+      setFields((currentFields) =>
+        currentFields.filter((field) => field.type !== "initials"),
+      );
+      setSelectedFieldId(null);
+    },
+    pageCount,
+    signerCount: signers.length,
+  };
 
   useEffect(() => {
     let isActive = true;
@@ -1277,6 +1311,7 @@ function PrepareLiveShellContent({
           ) : null}
 
           <div className="grid gap-4 lg:hidden">
+            <PageInitialsPanel {...pageInitialsActions} />
             <SelectedSignerPanel
               armedTool={armedTool}
               selectedSigner={selectedSigner}
@@ -1305,6 +1340,8 @@ function PrepareLiveShellContent({
                 )}
               </div>
             </section>
+
+            <PageInitialsPanel {...pageInitialsActions} />
 
             <SelectedSignerPanel
               armedTool={armedTool}
@@ -1624,6 +1661,92 @@ function SelectedSignerPanel({
       </div>
     </section>
   );
+}
+
+function PageInitialsPanel({
+  initialsFieldCount,
+  missingInitialsCount,
+  onAddToEveryPage,
+  onRemoveAll,
+  pageCount,
+  signerCount,
+}: {
+  initialsFieldCount: number;
+  missingInitialsCount: number;
+  onAddToEveryPage: () => void;
+  onRemoveAll: () => void;
+  pageCount: number;
+  signerCount: number;
+}) {
+  const isComplete = missingInitialsCount === 0;
+
+  return (
+    <section className="panel space-y-3 rounded-[1.25rem] p-4">
+      <p className="section-eyebrow px-1">Initials on every page</p>
+      <p className="px-1 text-sm leading-6 text-(--secondary)">
+        {isComplete
+          ? `Every signer initials all ${pageCount} ${pageCount === 1 ? "page" : "pages"}.`
+          : `Adds an initials box for each of the ${signerCount} ${signerCount === 1 ? "signer" : "signers"} in the bottom-right corner of all ${pageCount} ${pageCount === 1 ? "page" : "pages"}. You can move any of them afterwards.`}
+      </p>
+      <div className="flex flex-wrap gap-2 px-1">
+        <Button
+          disabled={isComplete || signerCount === 0}
+          onClick={onAddToEveryPage}
+          size="sm"
+          type="button"
+        >
+          {initialsFieldCount > 0 && !isComplete
+            ? `Add the ${missingInitialsCount} missing`
+            : "Add to every page"}
+        </Button>
+        {initialsFieldCount > 0 ? (
+          <Button
+            onClick={onRemoveAll}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            Remove all initials
+          </Button>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+/** Adds the initials boxes every signer still needs, one per page each. */
+function addInitialsToEveryPage(
+  currentFields: PrepareField[],
+  pages: PrepareEnvelopeData["pages"],
+  signerIds: string[],
+  fieldCounterRef: MutableRefObject<number>,
+): PrepareField[] {
+  const planned = planInitialsOnEveryPage({
+    existingFields: currentFields,
+    pages,
+    signerIds,
+  });
+
+  if (planned.length === 0) {
+    return currentFields;
+  }
+
+  return [
+    ...currentFields,
+    ...planned.map((rect) => {
+      fieldCounterRef.current += 1;
+
+      return {
+        ...rect,
+        id:
+          typeof window !== "undefined" && "crypto" in window
+            ? window.crypto.randomUUID()
+            : `field-${fieldCounterRef.current}`,
+        required: true,
+        type: "initials" as const,
+      };
+    }),
+  ];
 }
 
 function SaveStatusIndicator({
