@@ -8,7 +8,7 @@ import {
 } from "react";
 import { Tabs as TabsPrimitive } from "radix-ui";
 
-export type SignatureMode = "drawn" | "typed";
+export type SignatureMode = "drawn" | "typed" | "uploaded";
 
 export type SignatureModeTabsPrimitives = {
   Content: ComponentType<ComponentProps<typeof TabsPrimitive.Content>>;
@@ -23,6 +23,8 @@ export type SignatureModeTabsProps = {
   onModeChange: (mode: SignatureMode) => void;
   primitives?: SignatureModeTabsPrimitives;
   typedPanel: ReactNode;
+  /** With it, a third tab for a signature taken from a photo. */
+  uploadedPanel?: ReactNode;
 };
 
 const defaultPrimitives: SignatureModeTabsPrimitives = {
@@ -41,13 +43,20 @@ export function SignatureModeTabs({
   onModeChange,
   primitives = defaultPrimitives,
   typedPanel,
+  uploadedPanel,
 }: SignatureModeTabsProps) {
+  const hasUpload = uploadedPanel !== undefined;
+
   return createElement(
     primitives.Root,
     {
       className: "min-w-0 gap-5",
       onValueChange: (value: string) => {
-        if (value === "typed" || value === "drawn") {
+        if (
+          value === "typed" ||
+          value === "drawn" ||
+          (hasUpload && value === "uploaded")
+        ) {
           onModeChange(value);
         }
       },
@@ -69,6 +78,13 @@ export function SignatureModeTabs({
         { className: triggerClassName, value: "drawn" },
         "Draw",
       ),
+      hasUpload
+        ? createElement(
+            primitives.Trigger,
+            { className: triggerClassName, value: "uploaded" },
+            "Upload",
+          )
+        : null,
     ),
     // Both tabpanels stay mounted in the DOM so every tab's aria-controls
     // target always resolves. The inactive panel is hidden and its contents
@@ -97,5 +113,18 @@ export function SignatureModeTabs({
       },
       mode === "drawn" ? drawnPanel : null,
     ),
+    hasUpload
+      ? createElement(
+          primitives.Content,
+          {
+            className: "min-w-0 space-y-4",
+            forceMount: true,
+            hidden: mode !== "uploaded",
+            tabIndex: undefined,
+            value: "uploaded",
+          },
+          mode === "uploaded" ? uploadedPanel : null,
+        )
+      : null,
   );
 }

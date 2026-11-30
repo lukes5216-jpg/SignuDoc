@@ -210,3 +210,53 @@ test("signing live shell wires SignatureModeTabs with TabsContent", async () => 
   assert.match(source, /<SignatureModeTabs\b/);
   assert.match(source, /Content:\s*TabsContent/);
 });
+
+test("with an upload panel, Upload is a third tab whose panel shows only when chosen", () => {
+  const render = (mode: SignatureMode) =>
+    renderToStaticMarkup(
+      createElement(SignatureModeTabs, {
+        drawnPanel: createElement("canvas", {
+          "aria-label": "Draw signature canvas",
+        }),
+        mode,
+        onModeChange: () => undefined,
+        typedPanel: createElement("input", { id: "typed" }),
+        uploadedPanel: createElement("input", {
+          "aria-label": "Signature photo",
+          type: "file",
+        }),
+      }),
+    );
+
+  for (const mode of ["typed", "drawn", "uploaded"] as const) {
+    const html = render(mode);
+    const tabs = findElementsByRole(html, "tab");
+    const panels = findElementsByRole(html, "tabpanel");
+    const labels = tabs.map((tab) => tab.innerHtml.replace(/<[^>]+>/g, ""));
+
+    assert.deepEqual(labels, ["Type", "Draw", "Upload"]);
+    assert.equal(panels.length, 3);
+
+    for (const tab of tabs) {
+      assert.ok(
+        panels.some(
+          (panel) => panel.attributes.id === tab.attributes["aria-controls"],
+        ),
+      );
+    }
+
+    const uploadShown = /aria-label="Signature photo"/.test(html);
+    assert.equal(uploadShown, mode === "uploaded");
+  }
+
+  // Without one, the dialog keeps its two tabs.
+  const twoTabs = renderToStaticMarkup(
+    createElement(SignatureModeTabs, {
+      drawnPanel: null,
+      mode: "typed",
+      onModeChange: () => undefined,
+      typedPanel: null,
+    }),
+  );
+  assert.equal(findElementsByRole(twoTabs, "tab").length, 2);
+});

@@ -5,6 +5,7 @@ import Image from "next/image";
 import {
   type PointerEvent as ReactPointerEvent,
   useEffect,
+  useId,
   useRef,
   useState,
   type ReactNode,
@@ -43,6 +44,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
   SignatureModeTabs,
+  type SignatureMode,
   type SignatureModeTabsPrimitives,
 } from "@/components/signing/signature-mode-tabs";
 import { SigningStateScreen } from "@/components/signing/signing-state-screen";
@@ -51,13 +53,17 @@ import {
   type SigningPayload,
   type SigningVisibleField,
 } from "@/lib/schemas/signing";
-import { type SigningSubmission } from "@/lib/schemas/field";
+import {
+  MAX_DRAWN_SIGNATURE_BYTES,
+  type SigningSubmission,
+} from "@/lib/schemas/field";
 import {
   countAnswerableFields,
   isNumberEntry,
   NUMBER_ENTRY_MESSAGE,
 } from "@/lib/field-choices";
 import { getInitials } from "@/lib/initials";
+import { extractSignatureInk, fitWithin } from "@/lib/signature-photo";
 import { truncateToWholeCharacters } from "@/lib/text-truncate";
 import { postToEmbedParent } from "./embed-parent-message";
 
@@ -67,14 +73,21 @@ const typedSignatureFont =
 type SignatureEntry = {
   imageDataUrl?: string | null;
   inputMethod: "drawn" | "typed";
+  // An image taken from a photo of the signer's handwriting. It is sent as
+  // a drawn signature: a picture of their own hand.
+  source?: "uploaded";
   value: string;
 };
 
 type SignatureModalState = {
   fieldId: string;
-  mode: "drawn" | "typed";
+  mode: SignatureMode;
   type: "initials" | "signature";
 };
+
+function getEntryMode(entry: SignatureEntry): SignatureMode {
+  return entry.source === "uploaded" ? "uploaded" : entry.inputMethod;
+}
 
 type ReusableSignatureEntries = Record<
   SignatureModalState["type"],
@@ -796,12 +809,11 @@ export function SigningLiveShell({
       return;
     }
 
+    const startingEntry = existingFieldEntry ?? reusableEntry;
+
     setSignatureModal({
       fieldId: field.id,
-      mode:
-        existingFieldEntry?.inputMethod ??
-        reusableEntry?.inputMethod ??
-        "typed",
+      mode: startingEntry ? getEntryMode(startingEntry) : "typed",
       type: fieldType,
     });
   }
@@ -1382,18 +1394,37 @@ export function SigningLiveShell({
           }
           drawnSignatureVersion={drawnSignatureVersion}
           fieldType={signatureModal.type}
-          onApply={(entry) => {
+          onApply={(entry, { applyToAll }) => {
+            const targetIds = applyToAll
+              ? record.currentSignerFields
+                  .filter(
+                    (field) =>
+                      getSignatureFieldType(field) === signatureModal.type,
+                  )
+                  .map((field) => field.id)
+              : [signatureModal.fieldId];
+
             setReusableSignatureEntries((current) => ({
               ...current,
               [signatureModal.type]: entry,
             }));
-            setSignatureValues((current) => ({
-              ...current,
-              [signatureModal.fieldId]: entry,
-            }));
+            setSignatureValues((current) => {
+              const next = { ...current };
+
+              for (const fieldId of targetIds) {
+                next[fieldId] = entry;
+              }
+
+              return next;
+            });
             setSubmitError(null);
             setSignatureModal(null);
           }}
+          sameTypeFieldCount={
+            record.currentSignerFields.filter(
+              (field) => getSignatureFieldType(field) === signatureModal.type,
+            ).length
+          }
           onClearDrawnSignature={() =>
             setDrawnSignatureVersion((current) => current + 1)
           }
@@ -2098,23 +2129,34 @@ function SignatureModal({
   onClearDrawnSignature,
   onClose,
   onModeChange,
+  sameTypeFieldCount,
   signatureMode,
   signerName,
 }: {
   existingEntry?: SignatureEntry;
   drawnSignatureVersion: number;
   fieldType: "initials" | "signature";
-  onApply: (entry: SignatureEntry) => void;
+  onApply: (entry: SignatureEntry, options: { applyToAll: boolean }) => void;
   onClearDrawnSignature: () => void;
   onClose: () => void;
-  onModeChange: (mode: "drawn" | "typed") => void;
-  signatureMode: "drawn" | "typed";
+  onModeChange: (mode: SignatureMode) => void;
+  /** How many fields of this kind the signer has, this one included. */
+  sameTypeFieldCount: number;
+  signatureMode: SignatureMode;
   signerName: string;
 }) {
   const [drawnSignatureDataUrl, setDrawnSignatureDataUrl] = useState<
     string | null
   >(
-    existingEntry?.inputMethod === "drawn"
+    existingEntry?.inputMethod === "drawn" &&
+      existingEntry.source !== "uploaded"
+      ? (existingEntry.imageDataUrl ?? null)
+      : null,
+  );
+  const [uploadedSignatureDataUrl, setUploadedSignatureDataUrl] = useState<
+    string | null
+  >(
+    existingEntry?.source === "uploaded"
       ? (existingEntry.imageDataUrl ?? null)
       : null,
   );
@@ -2139,7 +2181,37 @@ function SignatureModal({
   const canApply =
     signatureMode === "typed"
       ? normalizedTypedSignatureValue.length > 0
-      : Boolean(drawnSignatureDataUrl);
+      : signatureMode === "uploaded"
+        ? Boolean(uploadedSignatureDataUrl)
+        : Boolean(drawnSignatureDataUrl);
+  const kindLabel = fieldType === "initials" ? "initials" : "signature";
+  const pluralKindLabel = fieldType === "initials" ? "initials" : "signatures";
+
+  function buildEntry(): SignatureEntry {
+    if (signatureMode === "uploaded") {
+      return {
+        imageDataUrl: uploadedSignatureDataUrl,
+        inputMethod: "drawn",
+        source: "uploaded",
+        value:
+          fieldType === "initials" ? "Uploaded initials" : "Uploaded signature",
+      };
+    }
+
+    if (signatureMode === "drawn") {
+      return {
+        imageDataUrl: drawnSignatureDataUrl,
+        inputMethod: "drawn",
+        value: fieldType === "initials" ? "Drawn initials" : "Drawn signature",
+      };
+    }
+
+    return {
+      imageDataUrl: null,
+      inputMethod: "typed",
+      value: normalizedTypedSignatureValue,
+    };
+  }
 
   function handleTypedSignatureValueChange(value: string) {
     if (fieldType === "initials") {
@@ -2186,6 +2258,13 @@ function SignatureModal({
         mode={signatureMode}
         onModeChange={onModeChange}
         primitives={signatureModeTabsPrimitives}
+        uploadedPanel={
+          <SignaturePhotoPanel
+            fieldType={fieldType}
+            imageDataUrl={uploadedSignatureDataUrl}
+            onChange={setUploadedSignatureDataUrl}
+          />
+        }
         typedPanel={
           <>
             <label className="grid gap-1.5">
@@ -2225,35 +2304,256 @@ function SignatureModal({
         }
       />
 
-      <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-        <ShellButton onClick={onClose} variant="secondary">
-          Cancel
-        </ShellButton>
-        <ShellButton
-          disabled={!canApply}
-          onClick={() =>
-            onApply(
-              signatureMode === "drawn"
-                ? {
-                    imageDataUrl: drawnSignatureDataUrl,
-                    inputMethod: "drawn",
-                    value:
-                      fieldType === "initials"
-                        ? "Drawn initials"
-                        : "Drawn signature",
-                  }
-                : {
-                    imageDataUrl: null,
-                    inputMethod: "typed",
-                    value: normalizedTypedSignatureValue,
-                  },
-            )
-          }
-        >
-          {fieldType === "initials" ? "Apply initials" : "Apply signature"}
-        </ShellButton>
-      </div>
+      {sameTypeFieldCount > 1 ? (
+        // Three choices do not fit side by side: one above the other, the
+        // one most signers want first.
+        <div className="grid gap-3">
+          <ShellButton
+            disabled={!canApply}
+            onClick={() => onApply(buildEntry(), { applyToAll: true })}
+          >
+            {`Apply to all ${sameTypeFieldCount} ${pluralKindLabel}`}
+          </ShellButton>
+          <ShellButton
+            disabled={!canApply}
+            onClick={() => onApply(buildEntry(), { applyToAll: false })}
+            variant="secondary"
+          >
+            {`Apply ${kindLabel}`}
+          </ShellButton>
+          <ShellButton onClick={onClose} variant="ghost">
+            Cancel
+          </ShellButton>
+        </div>
+      ) : (
+        <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+          <ShellButton onClick={onClose} variant="secondary">
+            Cancel
+          </ShellButton>
+          <ShellButton
+            disabled={!canApply}
+            onClick={() => onApply(buildEntry(), { applyToAll: false })}
+          >
+            {`Apply ${kindLabel}`}
+          </ShellButton>
+        </div>
+      )}
     </DialogFrame>
+  );
+}
+
+const SIGNATURE_PHOTO_MAX_SIDE = 1600;
+const SIGNATURE_IMAGE_MAX_WIDTH = 1200;
+const SIGNATURE_IMAGE_MAX_HEIGHT = 480;
+// A little under the server's limit, as base64 text.
+const SIGNATURE_IMAGE_MAX_DATA_URL_LENGTH = Math.floor(
+  ((MAX_DRAWN_SIGNATURE_BYTES * 4) / 3) * 0.95,
+);
+
+async function loadPhoto(file: File): Promise<HTMLImageElement> {
+  const url = URL.createObjectURL(file);
+
+  try {
+    return await new Promise((resolve, reject) => {
+      const image = new window.Image();
+
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error("unreadable"));
+      image.src = url;
+    });
+  } finally {
+    // The image keeps its decoded pixels after the URL is let go.
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+}
+
+/**
+ * A photo of handwriting as a signature image: the ink on a transparent
+ * background, cropped and small enough to send. Null when no writing could
+ * be found in it.
+ */
+async function photoToSignatureDataUrl(file: File): Promise<string | null> {
+  const image = await loadPhoto(file);
+  const size = fitWithin(
+    image.naturalWidth,
+    image.naturalHeight,
+    SIGNATURE_PHOTO_MAX_SIDE,
+    SIGNATURE_PHOTO_MAX_SIDE,
+  );
+  const source = document.createElement("canvas");
+
+  source.width = size.width;
+  source.height = size.height;
+  const sourceContext = source.getContext("2d", { willReadFrequently: true });
+
+  if (!sourceContext) {
+    return null;
+  }
+
+  sourceContext.drawImage(image, 0, 0, size.width, size.height);
+  const ink = extractSignatureInk(
+    sourceContext.getImageData(0, 0, size.width, size.height),
+  );
+
+  if (!ink) {
+    return null;
+  }
+
+  const inkCanvas = document.createElement("canvas");
+
+  inkCanvas.width = ink.width;
+  inkCanvas.height = ink.height;
+  inkCanvas
+    .getContext("2d")
+    ?.putImageData(new ImageData(ink.data, ink.width, ink.height), 0, 0);
+
+  // Scale down until the PNG is small enough to send.
+  let bounds = {
+    height: SIGNATURE_IMAGE_MAX_HEIGHT,
+    width: SIGNATURE_IMAGE_MAX_WIDTH,
+  };
+
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const outSize = fitWithin(
+      ink.width,
+      ink.height,
+      bounds.width,
+      bounds.height,
+    );
+    const out = document.createElement("canvas");
+
+    out.width = outSize.width;
+    out.height = outSize.height;
+    const outContext = out.getContext("2d");
+
+    if (!outContext) {
+      return null;
+    }
+
+    outContext.imageSmoothingQuality = "high";
+    outContext.drawImage(inkCanvas, 0, 0, outSize.width, outSize.height);
+    const dataUrl = out.toDataURL("image/png");
+
+    if (dataUrl.length <= SIGNATURE_IMAGE_MAX_DATA_URL_LENGTH) {
+      return dataUrl;
+    }
+
+    bounds = {
+      height: Math.round(bounds.height * 0.75),
+      width: Math.round(bounds.width * 0.75),
+    };
+  }
+
+  return null;
+}
+
+function SignaturePhotoPanel({
+  fieldType,
+  imageDataUrl,
+  onChange,
+}: {
+  fieldType: "initials" | "signature";
+  imageDataUrl: string | null;
+  onChange: (value: string | null) => void;
+}) {
+  const inputId = useId();
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const kind = fieldType === "initials" ? "initials" : "signature";
+
+  async function handleFile(file: File | undefined) {
+    if (!file) {
+      return;
+    }
+
+    setError(null);
+
+    if (!file.type.startsWith("image/")) {
+      setError("Choose a photo or image file, such as a JPEG or PNG.");
+      return;
+    }
+
+    setIsProcessing(true);
+
+    try {
+      const dataUrl = await photoToSignatureDataUrl(file);
+
+      if (!dataUrl) {
+        setError(
+          `We couldn't find your ${kind} in that photo. Sign in dark ink on plain white paper, fill the photo with it, and try again in good light.`,
+        );
+        return;
+      }
+
+      onChange(dataUrl);
+    } catch {
+      setError(
+        "That image couldn't be opened. Try a JPEG or PNG photo instead.",
+      );
+    } finally {
+      setIsProcessing(false);
+    }
+  }
+
+  return (
+    <>
+      <p className="text-sm leading-6 text-(--secondary)">
+        {`Sign on plain white paper in dark ink, then take a photo of it or choose one you already have. We remove the background and keep only your ${kind}.`}
+      </p>
+      <div className="well grid min-h-40 place-items-center px-4 py-5">
+        {imageDataUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element -- a data URL made in this browser
+          <img
+            alt={`Your ${kind} from the photo`}
+            className="max-h-36 max-w-full object-contain"
+            src={imageDataUrl}
+          />
+        ) : (
+          <p className="text-sm text-(--tertiary)">
+            {isProcessing ? "Reading your photo..." : `No ${kind} yet`}
+          </p>
+        )}
+      </div>
+      {error ? (
+        <p className="text-sm font-medium text-(--danger)" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-3">
+        <label
+          className={`btn-quiet inline-flex min-h-10 cursor-pointer items-center px-4 text-sm font-bold ${
+            isProcessing ? "pointer-events-none opacity-60" : ""
+          }`}
+          htmlFor={inputId}
+        >
+          {imageDataUrl ? "Choose another photo" : "Choose or take a photo"}
+        </label>
+        <input
+          accept="image/*"
+          aria-label={`Photo of your ${kind}`}
+          className="sr-only"
+          disabled={isProcessing}
+          id={inputId}
+          onChange={(event) => {
+            void handleFile(event.target.files?.[0]);
+            event.target.value = "";
+          }}
+          type="file"
+        />
+        {imageDataUrl ? (
+          <ShellButton
+            className="min-h-10 px-4 text-sm"
+            onClick={() => {
+              onChange(null);
+              setError(null);
+            }}
+            variant="ghost"
+          >
+            Clear
+          </ShellButton>
+        ) : null}
+      </div>
+    </>
   );
 }
 
