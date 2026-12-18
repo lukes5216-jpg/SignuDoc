@@ -142,6 +142,7 @@ export const emailTemplateKinds = [
   "expiry_notice",
   "test_email",
   "signing_lock_alert",
+  "admission_invitation",
 ] as const;
 
 export type EnvelopeStatus = (typeof envelopeStatuses)[number];

@@ -23,6 +23,8 @@ import { getInitials } from "@/lib/initials";
 
 type AppShellProps = {
   children: ReactNode;
+  /** Adds Admissions to the navigation, on installs with the admission form. */
+  showAdmissions?: boolean;
   /** Shown to the administrator until email can reach signers. */
   showEmailSetupNotice?: boolean;
   user: {
@@ -32,13 +34,27 @@ type AppShellProps = {
 };
 
 type ShellSection =
-  "documents" | "new-envelope" | "settings" | "templates" | "workspace";
+  | "admissions"
+  | "documents"
+  | "new-envelope"
+  | "settings"
+  | "templates"
+  | "workspace";
+
+const admissionsNavItem: ShellNavItem = {
+  href: "/admissions",
+  label: "Admissions",
+};
 
 export function AppShell({
   children,
+  showAdmissions = false,
   showEmailSetupNotice = false,
   user,
 }: AppShellProps) {
+  const navItems = showAdmissions
+    ? [primaryNavItems[0]!, admissionsNavItem, ...primaryNavItems.slice(1)]
+    : primaryNavItems;
   const pathname = usePathname() ?? "/dashboard";
   const router = useRouter();
   const [isSigningOut, setIsSigningOut] = useState(false);
@@ -75,7 +91,7 @@ export function AppShell({
               aria-label="Workspace"
               className="hidden items-center gap-1 md:flex"
             >
-              {primaryNavItems.map((item) => (
+              {navItems.map((item) => (
                 <AppNavLink
                   currentSection={currentSection}
                   item={item}
@@ -131,7 +147,7 @@ export function AppShell({
             aria-label="Workspace"
             className="-mx-1 flex w-full items-center gap-1 overflow-x-auto px-1 pb-1 md:hidden"
           >
-            {primaryNavItems.map((item) => (
+            {navItems.map((item) => (
               <AppNavLink
                 currentSection={currentSection}
                 item={item}
@@ -195,6 +211,10 @@ function AppNavLink({
 }
 
 function resolveSection(pathname: string): ShellSection {
+  if (pathname === "/admissions" || pathname.startsWith("/admissions/")) {
+    return "admissions";
+  }
+
   if (pathname === "/settings" || pathname.startsWith("/settings/")) {
     return "settings";
   }

@@ -209,6 +209,12 @@ type ExpectedRecipient = { email: string; name: string };
 type SendDraftEnvelopeOptions = {
   database?: DbPool;
   /**
+   * Given the signing link of each signer invited first, keyed by signer
+   * id, once the envelope is out. For a caller that takes a signer straight
+   * to their signing page (the admission form). The same links are emailed.
+   */
+  onSignerLinks?: (links: ReadonlyMap<string, string>) => void;
+  /**
    * The people the caller confirmed. When given, the draft is sent only if
    * its signers, in signing order, and its copy recipients are exactly
    * these. The check runs on the parties the send holds unchanged until
@@ -2790,7 +2796,11 @@ export async function sendDraftEnvelope(
   userId: string,
   envelopeId: string,
   input: SendDraftEnvelopeInput,
-  { database = getDb(), expectedRecipients }: SendDraftEnvelopeOptions = {},
+  {
+    database = getDb(),
+    expectedRecipients,
+    onSignerLinks,
+  }: SendDraftEnvelopeOptions = {},
 ): Promise<SendDraftEnvelopeResult> {
   const envelope = await getEnvelopeByIdForUser(userId, envelopeId, database);
 
@@ -3263,6 +3273,10 @@ export async function sendDraftEnvelope(
   } catch (error) {
     throw error;
   }
+
+  onSignerLinks?.(
+    new Map([...issuedLinks].map(([signerId, link]) => [signerId, link.url])),
+  );
 
   if (delivery === "embedded") {
     // No invitation: the app asks the API for a link for each signer

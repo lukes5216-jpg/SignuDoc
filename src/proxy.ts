@@ -153,7 +153,9 @@ function applySecurityHeaders(
     !pathname.startsWith("/embed/sign/") &&
     !pathname.startsWith("/api/signing/") &&
     !pathname.startsWith("/api/download/") &&
-    !pathname.startsWith("/download/")
+    !pathname.startsWith("/download/") &&
+    !pathname.startsWith("/admission/") &&
+    !pathname.startsWith("/api/admission/")
   ) {
     return response;
   }

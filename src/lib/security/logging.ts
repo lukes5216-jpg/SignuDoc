@@ -32,6 +32,8 @@ const TOKEN_PATH_PATTERNS = [
   /^\/api\/signing\/[^/]+/i,
   /^\/api\/download\/[^/]+/i,
   /^\/download\/[^/]+/i,
+  /^\/admission\/[^/]+/i,
+  /^\/api\/admission\/[^/]+/i,
 ] as const;
 
 function normalizeLoggedPath(path: string): string {
